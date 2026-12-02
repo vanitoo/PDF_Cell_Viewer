@@ -18,7 +18,7 @@ def run():
         if isinstance(result,dict) and 'error' in result:raise RuntimeError(result['error'])
         return result
     health=call('/api/v1/health');print('Server:',health,flush=True)
-    if health.get('version')!='0.3.2':print('Warning: expected server v0.3.2',flush=True)
+    if health.get('version') not in ('0.3.2','0.3.3'):print('Warning: expected server v0.3.2 or v0.3.3',flush=True)
     doc=call('/parse',a.pdf.read_bytes(),True);token=doc['id']
     if any(not 1<=i<=doc['count'] for i in pages):p.error('Page outside PDF')
     a.output.mkdir(parents=True,exist_ok=True)
@@ -62,5 +62,9 @@ def run():
     if not a.no_save:call('/api/v1/templates',t)
     print(f"Baseline {history[0]['score']:.3f}; best {best['score']:.3f}; template {len(fields)} fields; ID {t['id']}\nResults: {prefix.resolve()}\nReview geometry and rename semantic fields in the portal.",flush=True)
 if __name__=='__main__':
-    try:run()
+    try:
+        if any(x=='--input-dir' or x.startswith('--input-dir=') for x in sys.argv[1:]):
+            from autotune_multi import run as multi_run
+            multi_run()
+        else:run()
     except (Exception,KeyboardInterrupt) as e:print('Stopped:',e,file=sys.stderr);sys.exit(1)

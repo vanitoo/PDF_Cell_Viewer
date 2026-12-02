@@ -220,7 +220,7 @@ class Handler(BaseHTTPRequestHandler):
             if u.path=='/api/v1/templates': self.respond(templates.listing()); return
             if u.path.startswith('/api/v1/templates/'):
                 self.respond(templates.get(u.path.rsplit('/',1)[1])); return
-            if u.path=='/api/v1/health': self.respond({'status':'ok','version':'0.3.2'}); return
+            if u.path=='/api/v1/health': self.respond({'status':'ok','version':'0.3.3'}); return
             if u.path!='/': self.send_error(404); return
             self.send_response(200); self.send_header('Content-Type','text/html; charset=utf-8'); self.end_headers(); self.wfile.write((ROOT/'index.html').read_bytes())
         except Exception as e:
@@ -243,7 +243,11 @@ class Handler(BaseHTTPRequestHandler):
                         if not 0<=i<len(doc): raise ValueError('Номер страницы вне диапазона')
                         # Fixed reference detector: candidate settings cannot alter scoring evidence.
                         lines=page_lines(doc[i],DEFAULTS)
-                    result=extract_page(pdf,i,False,opts,preview=False)
+                    if request.get('template') is not None:
+                        t=templates.validate(request['template'])
+                        result=template_page(pdf,i,t,False,preview=False)
+                    else:
+                        result=extract_page(pdf,i,False,opts,preview=False)
                     result['metrics']=tune_score.score(result['cells'],result['width'],result['height'],lines)
                     if not request.get('details'): result.pop('cells',None)
                     else: result['reference']={'version':1,'lines':page_lines_for_data(pdf,i,opts)}
@@ -287,4 +291,4 @@ class Handler(BaseHTTPRequestHandler):
             self.respond({'error':str(e)},400)
 if __name__=='__main__':
     server=ThreadingHTTPServer((os.environ.get('PDF_VIEWER_HOST','0.0.0.0'),8765),Handler)
-    threading.Timer(.5,lambda:webbrowser.open('http://127.0.0.1:8765')).start(); print('PDF Cell Viewer v0.3.2: http://127.0.0.1:8765'); server.serve_forever()
+    threading.Timer(.5,lambda:webbrowser.open('http://127.0.0.1:8765')).start(); print('PDF Cell Viewer v0.3.3: http://127.0.0.1:8765'); server.serve_forever()
