@@ -5,6 +5,8 @@ from urllib.parse import urlparse, parse_qs
 import fitz, pdfplumber, cv2, numpy as np
 import template_store as templates
 import alignment as align
+import tune_score
+TUNE_LOCK=threading.Lock()
 cv2.setNumThreads(1)
 ROOT=pathlib.Path(__file__).parent
 DOCS=OrderedDict(); LOCK=threading.Lock()
@@ -112,7 +114,7 @@ def ocr(clean,grid,M):
         return words,'OCR: '+ '+'.join(selected)+ ('; отсутствуют: '+','.join(set(['rus','eng','chi_sim'])-set(selected)) if len(selected)<3 else '')
     except Exception as e: return [],'Ошибка OCR: '+str(e)
 
-def extract_page(data,index,enable_ocr=False,opts=None):
+def extract_page(data,index,enable_ocr=False,opts=None,preview=True):
     opts=settings(opts); diagnostics=None; debug=None
     with fitz.open(stream=data,filetype='pdf') as doc:
         p=doc[index]; pix=p.get_pixmap(matrix=fitz.Matrix(2.5,2.5),alpha=False); words=p.get_text('words'); boxes=[]
@@ -138,12 +140,15 @@ def extract_page(data,index,enable_ocr=False,opts=None):
                     rgba=np.zeros((pix.height,pix.width,4),np.uint8); rgba[:,:,:3]=color; rgba[:,:,3]=mask
                     debug[name]='data:image/png;base64,'+base64.b64encode(cv2.imencode('.png',rgba)[1]).decode()
         else: note='Векторные ячейки не найдены' 
-        return {'width':p.rect.width,'height':p.rect.height,'image':'data:image/png;base64,'+base64.b64encode(pix.tobytes('png')).decode(),'cells':cells,'words':len(words),'mode':mode,'note':note,'diagnostics':diagnostics,'debug':debug,'settings':opts}
+        return {'width':p.rect.width,'height':p.rect.height,'image':('data:image/png;base64,'+base64.b64encode(pix.tobytes('png')).decode()) if preview else None,'cells':cells,'words':len(words),'mode':mode,'note':note,'diagnostics':diagnostics,'debug':debug,'settings':opts}
 
 def page_lines(p,opts):
     pix=p.get_pixmap(matrix=fitz.Matrix(1.5,1.5),alpha=False)
     rgb=np.frombuffer(pix.samples,np.uint8).reshape(pix.height,pix.width,3)
     return align.detect(rgb,opts)
+
+def page_lines_for_data(data,index,opts):
+    with fitz.open(stream=data,filetype="pdf") as doc: return page_lines(doc[index],opts)
 
 def template_page(data,index,t,enable_ocr=False,preview=True):
     with fitz.open(stream=data,filetype='pdf') as doc:
@@ -215,7 +220,7 @@ class Handler(BaseHTTPRequestHandler):
             if u.path=='/api/v1/templates': self.respond(templates.listing()); return
             if u.path.startswith('/api/v1/templates/'):
                 self.respond(templates.get(u.path.rsplit('/',1)[1])); return
-            if u.path=='/api/v1/health': self.respond({'status':'ok','version':'0.3.1'}); return
+            if u.path=='/api/v1/health': self.respond({'status':'ok','version':'0.3.2'}); return
             if u.path!='/': self.send_error(404); return
             self.send_response(200); self.send_header('Content-Type','text/html; charset=utf-8'); self.end_headers(); self.wfile.write((ROOT/'index.html').read_bytes())
         except Exception as e:
@@ -224,11 +229,26 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             u=urlparse(self.path); q=parse_qs(u.query)
-            if u.path not in ('/parse','/api/v1/extract','/api/v1/templates','/api/v1/page','/api/v1/export','/api/v1/reference'): self.send_error(404); return
+            if u.path not in ('/parse','/api/v1/extract','/api/v1/templates','/api/v1/page','/api/v1/export','/api/v1/reference','/api/v1/tune'): self.send_error(404); return
             n=int(self.headers.get('Content-Length','0'))
             if not 0<n<=50*1024*1024: raise ValueError('Лимит файла: 50 МБ')
             data=self.rfile.read(n)
             if u.path=='/api/v1/templates': self.respond(templates.save(json.loads(data))); return
+            if u.path=='/api/v1/tune':
+                request=json.loads(data); opts=settings(request.get('settings')); opts['debug']=False
+                with LOCK: pdf=DOCS[request['id']]; DOCS.move_to_end(request['id'])
+                i=int(request['page'])
+                with TUNE_LOCK:
+                    with fitz.open(stream=pdf,filetype='pdf') as doc:
+                        if not 0<=i<len(doc): raise ValueError('Номер страницы вне диапазона')
+                        # Fixed reference detector: candidate settings cannot alter scoring evidence.
+                        lines=page_lines(doc[i],DEFAULTS)
+                    result=extract_page(pdf,i,False,opts,preview=False)
+                    result['metrics']=tune_score.score(result['cells'],result['width'],result['height'],lines)
+                    if not request.get('details'): result.pop('cells',None)
+                    else: result['reference']={'version':1,'lines':page_lines_for_data(pdf,i,opts)}
+                    result.pop('image',None);result.pop('debug',None)
+                self.respond(result);return
             if u.path=='/api/v1/reference':
                 request=json.loads(data)
                 with LOCK: pdf=DOCS[request['id']];DOCS.move_to_end(request['id'])
@@ -267,4 +287,4 @@ class Handler(BaseHTTPRequestHandler):
             self.respond({'error':str(e)},400)
 if __name__=='__main__':
     server=ThreadingHTTPServer((os.environ.get('PDF_VIEWER_HOST','0.0.0.0'),8765),Handler)
-    threading.Timer(.5,lambda:webbrowser.open('http://127.0.0.1:8765')).start(); print('PDF Cell Viewer v0.3.1: http://127.0.0.1:8765'); server.serve_forever()
+    threading.Timer(.5,lambda:webbrowser.open('http://127.0.0.1:8765')).start(); print('PDF Cell Viewer v0.3.2: http://127.0.0.1:8765'); server.serve_forever()
