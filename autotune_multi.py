@@ -15,6 +15,7 @@ import cv2
 import numpy as np
 import alignment as align
 from autotune import DEFAULT, SPACE
+from terminal_progress import Progress
 
 cv2.setNumThreads(1)
 
@@ -161,10 +162,14 @@ def choose_reference(details, requested):
         candidates = list({d['file']:next(x for x in ranked if x['file']==d['file']) for d in ranked}.values())[:6]
     records=[]
     best=None
+    progress=Progress('REFERENCE',len(candidates)*len(details))
     for ref in candidates:
         regs=[]
         for d in details:
+            task=f"{ref['file']}:{ref['page']} -> {d['file']}:{d['page']}"
+            progress.begin(task)
             M, info = registration(ref,d)
+            progress.advance(task)
             regs.append({**info,'file':d['file'],'page':d['page'],'matrix':M})
         accepted = sum(r['accepted'] for r in regs)
         quality = statistics.mean(r['score_after'] if r['accepted'] else 0 for r in regs)
@@ -172,20 +177,24 @@ def choose_reference(details, requested):
         records.append(dict(file=ref['file'],page=ref['page'],accepted=accepted,mean_quality=quality))
         if best is None or rank>best[0]:
             best=(rank,ref,regs)
-        print('Reference',ref['file'],ref['page'],'accepted',accepted,'/',len(details),flush=True)
+        progress.log(f"Reference {ref['file']}:{ref['page']} accepted {accepted}/{len(details)}")
+    progress.finish()
     return best[1],best[2],records
 
 
-def consensus(details, regs, threshold, min_iou, reference):
+def consensus(details, regs, threshold, min_iou, reference, progress=None):
     """One vote per training page per cluster; rejected pages count as missing."""
     total=len(details)
     totals=collections.Counter(d['file'] for d in details)
     clusters=[]
     order=sorted(range(total),key=lambda i:(details[i] is not reference,-details[i]['result']['metrics']['score']))
     for i in order:
-        if not regs[i]['accepted']:
-            continue
         d=details[i]
+        task=f"{d['file']}:{d['page']}"
+        if progress is not None: progress.begin(task)
+        if not regs[i]['accepted']:
+            if progress is not None: progress.advance(task+' skipped')
+            continue
         boxes=normalize_cells(d['result'],regs[i]['matrix'])
         pairs=[]
         for j,c in enumerate(clusters):
@@ -206,6 +215,7 @@ def consensus(details, regs, threshold, min_iou, reference):
         for k,b in enumerate(boxes):
             if k not in used_boxes:
                 clusters.append(dict(box=b,votes={i:b}))
+        if progress is not None: progress.advance(task)
     ranked=[]
     for c in clusters:
         votes=c['votes']
@@ -268,10 +278,14 @@ def run():
     if health.get('version')!='0.3.3':
         raise RuntimeError('Start server v0.3.3 before multi-document training')
     manifest=[]
+    loading=Progress('LOAD',len(files))
     for f in files:
+        loading.begin(f.name)
         count=api.upload(f)['count']
         train,val=split_pages(count,a.pages_per_file,a.validation)
         manifest.append(dict(file=f.name,sha256=digest(f),count=count,train=train,validation=val))
+        loading.advance(f'{f.name}: {count} pages')
+    loading.finish()
     paths={f.name:f for f in files}
     training=[(m['file'],i) for m in manifest for i in m['train']]
     validation=[(m['file'],i) for m in manifest for i in m['validation']]
@@ -311,10 +325,13 @@ def run():
     print('Documents:',len(files),'Train:',len(training),'Holdout:',len(validation),'Max training requests:',a.trials*len(training),flush=True)
     def write(name,obj):
         atomic(prefix/name,obj)
-    def evaluate(opts, subset, detail=False, template=None):
+    def evaluate(opts, subset, detail=False, template=None, progress=None, label=''):
         rows=[]
-        for file,page in subset:
+        for j,(file,page) in enumerate(subset,1):
+            task=f'{label} {file}:{page} ({j}/{len(subset)})'.strip()
+            if progress is not None: progress.begin(task)
             r=api.page(paths[file],page,opts,detail,template)
+            if progress is not None: progress.advance(task)
             row=dict(file=file,page=page,mode=r['mode'],**r['metrics'])
             if 'alignment' in r:
                 row['alignment']=r['alignment']
@@ -324,6 +341,7 @@ def run():
     def report(stage,**extra):
         ranked=sorted(history,key=lambda r:-r['score'])
         write('report.json',dict(version=1,stage=stage,run_id=run_id,config=config,completed=len(history),baseline=history[0] if history else None,best=ranked[0] if ranked else None,top=ranked[:10],trials=history,**extra))
+    training_progress=Progress('TRAIN',a.trials*len(training),len(history)*len(training))
     for i in range(len(history),a.trials):
         rng=random.Random(a.seed+i*1000003)
         if i==0:
@@ -343,21 +361,26 @@ def run():
             else:
                 break
         seen.add(json.dumps(opts,sort_keys=True))
-        rows=evaluate(opts,training)
+        rows=evaluate(opts,training,progress=training_progress,label=f'iter {i+1}/{a.trials}')
         entry=dict(trial=i+1,settings=opts,pages=rows,**aggregate(rows))
         history.append(entry)
         best=max(history,key=lambda r:r['score'])
         report('training')
         write('best-settings.json',dict(version=1,settings=best['settings'],ocr=False))
-        print(f"[{i+1}/{a.trials}] score={entry['score']:.4f} best={best['score']:.4f} worst={entry['worst']:.4f}",flush=True)
+        training_progress.log(f"[{i+1}/{a.trials}] score={entry['score']:.4f} best={best['score']:.4f} worst={entry['worst']:.4f}")
         if i==0 and all(r['mode']=='PDF' for r in rows):
             print('Vector-only sample; scan search stopped.',flush=True)
             break
+    training_progress.finish(f'Training complete: {len(history)} combinations')
     best=max(history,key=lambda r:r['score'])
     report('consensus')
-    details=evaluate(best['settings'],training,True)
+    detail_progress=Progress('DETAIL',len(training))
+    details=evaluate(best['settings'],training,True,progress=detail_progress)
+    detail_progress.finish()
     ref,regs,ref_candidates=choose_reference(details,a.reference)
-    fields,votes=consensus(details,regs,a.consensus,a.match_iou,ref)
+    vote_progress=Progress('CONSENSUS',len(details))
+    fields,votes=consensus(details,regs,a.consensus,a.match_iou,ref,vote_progress)
+    vote_progress.finish(f'Consensus: {len(fields)} fields')
     ref_info=dict(file=ref['file'],page=ref['page'],candidates=ref_candidates,registrations=regs)
     write('consensus.json',dict(training_pages=len(training),threshold=a.consensus,reference=ref_info,accepted=len(fields),clusters=votes))
     if not 1<=len(fields)<=500:
@@ -369,19 +392,21 @@ def run():
     report('validation',reference=ref_info,fields=len(fields))
     # Do not choose or modify the trained template based on the holdout results.
     baseline_rows=[]; profile_rows=[]; template_rows=[]
+    validation_progress=Progress('VALIDATE',3*len(validation))
     for i,(file,page) in enumerate(validation,1):
         subset=[(file,page)]
-        baseline_rows.extend(evaluate(baseline,subset))
-        profile_rows.extend(evaluate(best['settings'],subset))
-        template_rows.extend(evaluate(best['settings'],subset,template=template))
-        print(f'Validation [{i}/{len(validation)}] {file}:{page} template={template_rows[-1]["score"]:.4f}',flush=True)
+        baseline_rows.extend(evaluate(baseline,subset,progress=validation_progress,label=f'page {i}/{len(validation)} baseline'))
+        profile_rows.extend(evaluate(best['settings'],subset,progress=validation_progress,label=f'page {i}/{len(validation)} profile'))
+        template_rows.extend(evaluate(best['settings'],subset,template=template,progress=validation_progress,label=f'page {i}/{len(validation)} template'))
         write('validation.json',dict(complete=False,pages=len(template_rows),total=len(validation),baseline=baseline_rows,profile=profile_rows,template=template_rows))
+    validation_progress.finish(f'Validation complete: {len(template_rows)} pages')
     summary=dict(baseline=aggregate(baseline_rows),profile=aggregate(profile_rows),template=aggregate(template_rows),
                  needs_review=sum(r.get('alignment',{}).get('status')=='needs_review' for r in template_rows),
                  pages=len(validation))
     write('validation.json',dict(complete=True,summary=summary,baseline=baseline_rows,profile=profile_rows,template=template_rows))
     # Save candidates only after evaluation, not during the parameter search.
     if not a.no_save:
+        print('Saving template to server...',flush=True)
         api.call('/api/v1/templates',template)
     report('complete',reference=ref_info,fields=len(fields),validation=summary,saved_to_server=not a.no_save)
     print('Fields:',len(fields),'Validation:',summary,'\nTemplate:',template['id'],'\nResults:',prefix,flush=True)
