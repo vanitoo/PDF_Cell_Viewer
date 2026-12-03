@@ -291,4 +291,11 @@ class Handler(BaseHTTPRequestHandler):
             self.respond({'error':str(e)},400)
 if __name__=='__main__':
     server=ThreadingHTTPServer((os.environ.get('PDF_VIEWER_HOST','0.0.0.0'),8765),Handler)
-    threading.Timer(.5,lambda:webbrowser.open('http://127.0.0.1:8765')).start(); print('PDF Cell Viewer v0.3.3: http://127.0.0.1:8765'); server.serve_forever()
+    threading.Timer(.5,lambda:webbrowser.open('http://127.0.0.1:8765')).start()
+    print(f'PDF Cell Viewer v0.3.3: http://127.0.0.1:8765 | PID {os.getpid()}',flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print('\nServer interrupted (KeyboardInterrupt / Ctrl+C signal).',flush=True)
+    finally:
+        server.server_close()

@@ -279,12 +279,13 @@ def run():
         raise RuntimeError('Start server v0.3.3 before multi-document training')
     manifest=[]
     loading=Progress('LOAD',len(files))
-    for f in files:
-        loading.begin(f.name)
+    for index,f in enumerate(files,1):
+        loading.begin(f'{index}/{len(files)} {f.name}')
         count=api.upload(f)['count']
         train,val=split_pages(count,a.pages_per_file,a.validation)
         manifest.append(dict(file=f.name,sha256=digest(f),count=count,train=train,validation=val))
         loading.advance(f'{f.name}: {count} pages')
+        loading.log(f'PDF {index}/{len(files)}: {f.name} | pages={count} | train={train} | holdout={len(val)}')
     loading.finish()
     paths={f.name:f for f in files}
     training=[(m['file'],i) for m in manifest for i in m['train']]
@@ -323,14 +324,26 @@ def run():
         history=[]
     print('Output:',prefix,flush=True)
     print('Documents:',len(files),'Train:',len(training),'Holdout:',len(validation),'Max training requests:',a.trials*len(training),flush=True)
+    if a.resume:
+        print(f'Resuming after {len(history)} completed iterations; next iteration {len(history)+1}/{a.trials}',flush=True)
+    file_numbers={f.name:i for i,f in enumerate(files,1)}
     def write(name,obj):
         atomic(prefix/name,obj)
     def evaluate(opts, subset, detail=False, template=None, progress=None, label=''):
         rows=[]
+        previous=None
         for j,(file,page) in enumerate(subset,1):
-            task=f'{label} {file}:{page} ({j}/{len(subset)})'.strip()
+            number=file_numbers[file]
+            if progress is not None and file!=previous and len(subset)>1:
+                progress.log(f'{progress.label} {label} | PDF {number}/{len(files)}: {file}'.replace('  ',' '))
+            previous=file
+            task=f'{label} PDF {number}/{len(files)} p{page} ({j}/{len(subset)}) {file}'.strip()
             if progress is not None: progress.begin(task)
-            r=api.page(paths[file],page,opts,detail,template)
+            try:
+                r=api.page(paths[file],page,opts,detail,template)
+            except Exception as exc:
+                if progress is not None: progress.finish()
+                raise RuntimeError(f'{label} | PDF {number}/{len(files)} {file}, page {page}: {exc}') from exc
             if progress is not None: progress.advance(task)
             row=dict(file=file,page=page,mode=r['mode'],**r['metrics'])
             if 'alignment' in r:
@@ -389,6 +402,7 @@ def run():
     template=dict(version=1,id='multi-'+run_id,name=a.name[:150],settings={**best['settings'],'anchors':True,'align':True,'align_rotate':True,'align_scale':True,'align_translate':True},
                   ocr=False,fields=fields,reference=ref['result']['reference'])
     write('template.json',template)
+    print(f'Template candidate written: {prefix / "template.json"}',flush=True)
     report('validation',reference=ref_info,fields=len(fields))
     # Do not choose or modify the trained template based on the holdout results.
     baseline_rows=[]; profile_rows=[]; template_rows=[]

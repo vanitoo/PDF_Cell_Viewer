@@ -23,3 +23,11 @@ class ProgressTests(unittest.TestCase):
         p.advance()
         self.assertIn("100.0%",p.render())
         self.assertEqual(duration(3661),"01:01:01")
+
+    def test_narrow_terminal_keeps_file_and_page(self):
+        p=Progress("TRAIN",4000,908,stream=io.StringIO())
+        line=p.render("iter 23/100 PDF 4/8 p41 (29/40) very-long-file-name.pdf",limit=100)
+        self.assertIn("908/4000",line)
+        self.assertIn("PDF 4/8 p41",line)
+        self.assertIn("ETA",line)
+        self.assertLessEqual(len(line),100)

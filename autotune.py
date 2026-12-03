@@ -75,4 +75,11 @@ if __name__=='__main__':
             from autotune_multi import run as multi_run
             multi_run()
         else:run()
-    except (Exception,KeyboardInterrupt) as e:print('\nStopped:',e,file=sys.stderr);sys.exit(1)
+    except KeyboardInterrupt:
+        print('\nInterrupted (KeyboardInterrupt / Ctrl+C signal). Completed iterations are saved in report.json. Multi-document runs can be continued with --resume.',file=sys.stderr,flush=True)
+        sys.exit(130)
+    except Exception as e:
+        print(f'\nFailed: {type(e).__name__}: {e}',file=sys.stderr,flush=True)
+        import traceback
+        traceback.print_exc()
+        sys.exit(1)
