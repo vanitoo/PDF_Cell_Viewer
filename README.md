@@ -143,6 +143,12 @@ cd C:\project\PDF_Cell_Viewer
 
 Для короткого пробного запуска используйте --trials 10 и --validation 2. Для итоговой проверки — --validation all.
 
+### Быстрый запуск двумя CMD
+
+После первой установки зависимостей через start.cmd можно запускать [01_Start_Server.cmd](01_Start_Server.cmd), затем [02_AutoTune.cmd](02_AutoTune.cmd) двойным кликом. Первый запускает сервер в отдельном окне, второй проверяет API и продолжает существующее обучение.
+
+В этих двух скриптах заданы локальные пути C:\project\PDF_Cell_Viewer и C:\project\pythonProject-OpenCV-PDF\test_out, а также конкретная контрольная точка multi-20261203-152954-d93ac8. При переносе проекта измените переменные PROJECT, INPUT и RESUME. Если контрольная точка отсутствует, второй скрипт остановится; для нового обучения используйте обычную команду autotune.cmd без --resume.
+
 ### Алгоритм
 
 ~~~mermaid
@@ -348,6 +354,8 @@ PDF_Cell_Viewer/
 ├── terminal_progress.py    # Прогресс в терминале
 ├── start.cmd
 ├── autotune.cmd
+├── 01_Start_Server.cmd     # Локальный запуск сервера
+├── 02_AutoTune.cmd         # Продолжение текущего обучения
 ├── requirements.txt
 ├── examples/
 ├── tests/
